@@ -241,7 +241,7 @@ def handle_message(event):
         return
 
     # 使用者點選了分類按鈕
-    if text in get_all_categories() and user_id in pending:
+    if user_id in pending and text in get_all_categories():
         transaction = pending.pop(user_id)
         transaction['category'] = text
         save_merchant_category(transaction['merchant'], text)

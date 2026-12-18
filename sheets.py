@@ -1,6 +1,7 @@
 import os
 import json
 import base64
+import time
 import gspread
 from google.oauth2.service_account import Credentials
 
@@ -14,6 +15,44 @@ SHEET_NAME = '記帳'
 MEMORY_SHEET_NAME = '商家記憶'
 CATEGORY_SHEET_NAME = '自訂分類'
 HEADERS = ['日期', '時間', '金額', '商家', '來源', '分類', '備註']
+
+
+_client = None
+_spreadsheet = None
+_worksheets: dict = {}
+_cat_cache = {'value': None, 'time': 0.0}
+CAT_CACHE_TTL = 300  # 秒
+
+
+def _get_spreadsheet():
+    """連線只建立一次，之後重複使用（原本每次呼叫都重新登入，每次多花約 1 秒）"""
+    global _client, _spreadsheet
+    if _spreadsheet is None:
+        _client = _get_client()
+        _spreadsheet = _client.open_by_key(SPREADSHEET_ID)
+    return _spreadsheet
+
+
+def _worksheet(name: str, rows: int, cols: int, headers: list):
+    if name in _worksheets:
+        return _worksheets[name]
+    spreadsheet = _get_spreadsheet()
+    try:
+        sheet = spreadsheet.worksheet(name)
+    except gspread.WorksheetNotFound:
+        sheet = spreadsheet.add_worksheet(title=name, rows=rows, cols=cols)
+        sheet.append_row(headers)
+        sheet.freeze(rows=1)
+    _worksheets[name] = sheet
+    return sheet
+
+
+def _reset_connection():
+    """連線出錯時清掉快取，下次重新建立"""
+    global _client, _spreadsheet
+    _client = None
+    _spreadsheet = None
+    _worksheets.clear()
 
 
 def _get_client():
@@ -32,47 +71,33 @@ def _get_client():
 
 
 def _get_sheet():
-    spreadsheet = _get_client().open_by_key(SPREADSHEET_ID)
-    try:
-        sheet = spreadsheet.worksheet(SHEET_NAME)
-    except gspread.WorksheetNotFound:
-        sheet = spreadsheet.add_worksheet(title=SHEET_NAME, rows=5000, cols=10)
-        sheet.append_row(HEADERS)
-        sheet.freeze(rows=1)
-    return sheet
+    return _worksheet(SHEET_NAME, 5000, 10, HEADERS)
 
 
 def _get_memory_sheet():
-    spreadsheet = _get_client().open_by_key(SPREADSHEET_ID)
-    try:
-        sheet = spreadsheet.worksheet(MEMORY_SHEET_NAME)
-    except gspread.WorksheetNotFound:
-        sheet = spreadsheet.add_worksheet(title=MEMORY_SHEET_NAME, rows=1000, cols=2)
-        sheet.append_row(['商家', '分類'])
-        sheet.freeze(rows=1)
-    return sheet
+    return _worksheet(MEMORY_SHEET_NAME, 1000, 2, ['商家', '分類'])
 
 
 def _get_category_sheet():
-    spreadsheet = _get_client().open_by_key(SPREADSHEET_ID)
-    try:
-        sheet = spreadsheet.worksheet(CATEGORY_SHEET_NAME)
-    except gspread.WorksheetNotFound:
-        sheet = spreadsheet.add_worksheet(title=CATEGORY_SHEET_NAME, rows=100, cols=1)
-        sheet.append_row(['分類'])
-        sheet.freeze(rows=1)
-    return sheet
+    return _worksheet(CATEGORY_SHEET_NAME, 100, 1, ['分類'])
 
 
 def get_custom_categories() -> list[str]:
-    """從 Sheets 取得自訂分類清單"""
+    """從 Sheets 取得自訂分類清單（快取 5 分鐘）"""
+    now = time.time()
+    if _cat_cache['value'] is not None and now - _cat_cache['time'] < CAT_CACHE_TTL:
+        return _cat_cache['value']
     try:
         sheet = _get_category_sheet()
         records = sheet.get_all_records()
-        return [row['分類'] for row in records if row.get('分類')]
+        cats = [row['分類'] for row in records if row.get('分類')]
+        _cat_cache['value'] = cats
+        _cat_cache['time'] = now
+        return cats
     except Exception as e:
         print(f'[sheets] get_custom_categories error: {e}')
-    return []
+        _reset_connection()
+    return _cat_cache['value'] or []
 
 
 def add_custom_category(category: str) -> bool:
@@ -83,6 +108,7 @@ def add_custom_category(category: str) -> bool:
         if any(row.get('分類') == category for row in records):
             return False  # 已存在
         sheet.append_row([category])
+        _cat_cache['value'] = None
         return True
     except Exception as e:
         print(f'[sheets] add_custom_category error: {e}')
@@ -97,6 +123,7 @@ def delete_custom_category(category: str) -> bool:
         for i, row in enumerate(records, start=2):
             if row.get('分類') == category:
                 sheet.delete_rows(i)
+                _cat_cache['value'] = None
                 return True
     except Exception as e:
         print(f'[sheets] delete_custom_category error: {e}')
