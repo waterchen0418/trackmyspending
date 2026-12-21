@@ -8,7 +8,7 @@ from linebot.v3 import WebhookHandler
 from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
     ApiClient, Configuration, MessagingApi,
-    ReplyMessageRequest, TextMessage,
+    ReplyMessageRequest, PushMessageRequest, TextMessage,
     QuickReply, QuickReplyItem, MessageAction
 )
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
@@ -16,7 +16,8 @@ from linebot.v3.webhooks import MessageEvent, TextMessageContent
 from parsers import parse_bank_notification, parse_manual_input
 from sheets import (append_transaction, get_monthly_summary, get_merchant_category,
                     save_merchant_category, get_last_transaction, delete_last_transaction,
-                    get_custom_categories, add_custom_category, delete_custom_category)
+                    get_custom_categories, add_custom_category, delete_custom_category,
+                    warm_up)
 
 app = Flask(__name__)
 
@@ -148,7 +149,7 @@ def build_compare_reply(targets: list[tuple[str, str]]) -> str:
     return '\n'.join(lines)
 
 
-def reply_text(reply_token: str, text: str, quick_reply: QuickReply = None):
+def reply_text(reply_token: str, text: str, quick_reply: QuickReply = None) -> bool:
     try:
         msg = TextMessage(text=text)
         if quick_reply:
@@ -158,8 +159,23 @@ def reply_text(reply_token: str, text: str, quick_reply: QuickReply = None):
             line_bot_api.reply_message(
                 ReplyMessageRequest(reply_token=reply_token, messages=[msg])
             )
+        return True
     except Exception as e:
         print(f'[reply error] {e}')
+        return False
+
+
+def push_text(user_id: str, text: str) -> bool:
+    """主動推送訊息（reply token 過期時的備援，會計入 LINE 每月推播額度）"""
+    try:
+        with ApiClient(configuration) as api_client:
+            MessagingApi(api_client).push_message(
+                PushMessageRequest(to=user_id, messages=[TextMessage(text=text)])
+            )
+        return True
+    except Exception as e:
+        print(f'[push error] {e}')
+        return False
 
 
 def ask_category(reply_token: str, merchant: str):
@@ -188,6 +204,16 @@ def callback():
 def handle_message(event):
     text = event.message.text.strip()
     user_id = event.source.user_id
+
+    # 重啟：按鈕傳來的訊息。能收到代表伺服器已經醒了，再確認 Google Sheets 也連上才回報成功
+    if text in ('重啟', '🔄 重啟', '重新啟動'):
+        ok = warm_up()
+        msg = ('✅ 重新連線成功，可以開始記帳！' if ok
+               else '⚠️ 伺服器已啟動，但 Google Sheets 連線失敗，請稍後再按一次重啟')
+        # 伺服器休眠喚醒要約一分鐘，reply token 可能已過期，失敗就改用推播
+        if not reply_text(event.reply_token, msg):
+            push_text(user_id, msg)
+        return
 
     # 確認刪除
     if user_id in confirm_delete:

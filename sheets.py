@@ -70,6 +70,20 @@ def _get_client():
     return gspread.authorize(creds)
 
 
+def warm_up() -> bool:
+    """預先建立 Google Sheets 連線並載入分類，讓第一筆記帳不用再等。成功回傳 True"""
+    try:
+        _get_sheet()
+        _get_memory_sheet()
+        _get_category_sheet()
+        get_custom_categories()
+        return True
+    except Exception as e:
+        print(f'[sheets] warm_up error: {e}')
+        _reset_connection()
+        return False
+
+
 def _get_sheet():
     return _worksheet(SHEET_NAME, 5000, 10, HEADERS)
 
