@@ -135,23 +135,21 @@ def _render():
 
     # ---- 右側文字與小按鈕 ----
     tx = 1160
-    d.text(sc(tx, 222), '叫醒記帳機器人', font=F(104), fill=ink, anchor='lm')
+    d.text(sc(tx, 214), '叫醒記帳機器人', font=F(104), fill=ink, anchor='lm')
 
-    # 小膠囊按鈕（陰影 + 本體）
-    px0, py0, px1, py1 = tx, 326, tx + 520, 326 + 140
-    img = Image.alpha_composite(img, blur_layer(
-        lambda dd: dd.rounded_rectangle(sc(px0, py0 + 14, px1, py1 + 14), radius=70 * S, fill=(255, 100, 60, 110)), 16))
-    grad_rrect(img, (px0, py0, px1, py1), 70, (255, 142, 108), (255, 104, 70))
+    # 小膠囊按鈕（無陰影）
+    px0, py0, px1, py1 = tx, 318, tx + 600, 318 + 160
+    grad_rrect(img, (px0, py0, px1, py1), 80, (255, 142, 108), (255, 104, 70))
     d = ImageDraw.Draw(img)
 
     # 閃電 icon + 「重啟」整組，以墨色邊界置中於膠囊
     white = (255, 255, 255, 255)
-    font = F(80)
+    font = F(92)
     l, t, r, b = d.textbbox((0, 0), '重啟', font=font, anchor='lt')
     text_w, text_h = r - l, b - t
-    bolt_h = 70 * S
+    bolt_h = 80 * S
     bolt_w = int(bolt_h * 0.76)
-    gap = 26 * S
+    gap = 30 * S
     group_w = bolt_w + gap + text_w
     pill_cx, pill_cy = (px0 + px1) / 2 * S, (py0 + py1) / 2 * S
     gx = pill_cx - group_w / 2
