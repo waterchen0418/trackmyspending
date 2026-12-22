@@ -1,9 +1,10 @@
 import os
 import re
+from collections import deque
 from dotenv import load_dotenv
 load_dotenv()
 from datetime import datetime
-from flask import Flask, request, abort
+from flask import Flask, request, abort, g
 from linebot.v3 import WebhookHandler
 from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
@@ -47,6 +48,8 @@ def get_all_categories() -> list[str]:
 pending: dict = {}
 # 暫存等待確認刪除，key = user_id
 confirm_delete: set = set()
+# 處理過的事件 ID：LINE 重送同一則訊息時略過，避免重複記帳
+seen_events: deque = deque(maxlen=200)
 
 HELP_TEXT = """\
 📖 使用說明
@@ -161,16 +164,20 @@ def reply_text(reply_token: str, text: str, quick_reply: QuickReply = None) -> b
             )
         return True
     except Exception as e:
+        # 伺服器休眠喚醒要一段時間，reply token 可能已過期，改用推播
         print(f'[reply error] {e}')
-        return False
+        return push_text(g.user_id, text, quick_reply)
 
 
-def push_text(user_id: str, text: str) -> bool:
+def push_text(user_id: str, text: str, quick_reply: QuickReply = None) -> bool:
     """主動推送訊息（reply token 過期時的備援，會計入 LINE 每月推播額度）"""
     try:
+        msg = TextMessage(text=text)
+        if quick_reply:
+            msg.quick_reply = quick_reply
         with ApiClient(configuration) as api_client:
             MessagingApi(api_client).push_message(
-                PushMessageRequest(to=user_id, messages=[TextMessage(text=text)])
+                PushMessageRequest(to=user_id, messages=[msg])
             )
         return True
     except Exception as e:
@@ -185,6 +192,12 @@ def ask_category(reply_token: str, merchant: str):
         for cat in cats
     ])
     reply_text(reply_token, f'「{merchant}」請選擇分類：', quick_reply=qr)
+
+
+# 給 UptimeRobot 定時呼叫，讓 Render 免費方案不休眠
+@app.route('/')
+def health():
+    return 'OK'
 
 
 @app.route('/callback', methods=['POST'])
@@ -204,15 +217,17 @@ def callback():
 def handle_message(event):
     text = event.message.text.strip()
     user_id = event.source.user_id
+    if event.webhook_event_id in seen_events:
+        return
+    seen_events.append(event.webhook_event_id)
+    g.user_id = user_id
 
     # 重啟：按鈕傳來的訊息。能收到代表伺服器已經醒了，再確認 Google Sheets 也連上才回報成功
     if text in ('重啟', '🔄 重啟', '重新啟動'):
         ok = warm_up()
         msg = ('✅ 重新連線成功，可以開始記帳！' if ok
                else '⚠️ 伺服器已啟動，但 Google Sheets 連線失敗，請稍後再按一次重啟')
-        # 伺服器休眠喚醒要約一分鐘，reply token 可能已過期，失敗就改用推播
-        if not reply_text(event.reply_token, msg):
-            push_text(user_id, msg)
+        reply_text(event.reply_token, msg)
         return
 
     # 確認刪除
